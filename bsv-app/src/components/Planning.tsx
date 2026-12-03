@@ -20,7 +20,7 @@ export default function Planning({ snapshot, actor, busy, run, onSelect }: Props
   const [includeLift, setIncludeLift] = useState(false);
   const [includeBuegeldienst, setIncludeBuegeldienst] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
-  const [showHelpers, setShowHelpers] = useState(false);
+  const [showHelpers, setShowHelpers] = useState(true);
   const [month, setMonth] = useState(today.slice(0, 7));
   const [kind, setKind] = useState('all');
   const [weekday, setWeekday] = useState('all');
@@ -81,7 +81,7 @@ export default function Planning({ snapshot, actor, busy, run, onSelect }: Props
     }
   }
   return <section lang="de-DE">
-    <div className="section-heading"><div><h2>Planung</h2><p>{snapshot.shifts.filter(shift => !shift.published && Date.parse(shift.start) > Date.now()).length} zukuenftige Entwuerfe · {selected.length} ausgewaehlt</p></div></div>
+    <div className="section-heading"><div><h2>Planung</h2><p>{snapshot.shifts.filter(shift => !shift.published && Date.parse(shift.start) > Date.now()).length} zukuenftige Entwuerfe · {selected.length} ausgewaehlt</p></div>{panel === 'month' && <label className="planning-month-picker">Bearbeitungsmonat<input type="month" value={month} onChange={event => { setMonth(event.target.value); setSelected([]); setPreview(null); setError(''); }} /></label>}</div>
     <div className="planning-tabs" role="tablist" aria-label="Planungswerkzeuge">{([{ id: 'month', name: 'Monatsübersicht', icon: Users }, { id: 'generate', name: 'Monatsplanung', icon: Wand2 }, { id: 'extra', name: 'Zusatzdienst', icon: Plus }, { id: 'times', name: 'Zeiten bearbeiten', icon: CheckSquare }, { id: 'report', name: 'Auswertung', icon: BarChart3 }] as const).map(item => <button key={item.id} role="tab" aria-selected={panel === item.id} onClick={() => { setPanel(item.id); setPreview(null); setError(''); }}><item.icon size={17} />{item.name}</button>)}</div>
     {panel === 'report' && <AssignmentReport snapshot={snapshot} />}
     {panel !== 'report' && <div className={`planning-workspace ${panel === 'month' ? 'monthly-view' : ''}`}>

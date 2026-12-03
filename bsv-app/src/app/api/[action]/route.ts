@@ -73,6 +73,9 @@ export async function POST(request: Request, context: Context) {
       let result;
       if (command.type === 'updateMember') {
         return errorResponse('Bitte die zentrale Mitarbeiterverwaltung verwenden.',403);
+      } else if (command.type === 'setTaskCount') {
+        const staffing = z.object({ type:z.literal('setTaskCount'),taskId:z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),count:z.number().int().min(1).max(20) }).strict().parse(command);
+        result = await client.rpc('set_task_count',{ expected_version:version,task_id:staffing.taskId,target_count:staffing.count });
       } else if (command.type === 'deleteDrafts') {
         const deletion = z.object({ type:z.literal('deleteDrafts'),ids:z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)).min(1).max(5000) }).strict().parse(command);
         result = await client.rpc('delete_drafts',{ expected_version:version,shift_ids:deletion.ids });

@@ -5,6 +5,9 @@
  .availability-page .notice { flex-wrap: wrap; }
  .availability-range { margin: 20px 0; padding: 16px 0; border: 0; border-bottom: 1px solid var(--border, #dbe4df); }
  .availability-member { display: grid; gap: 8px; margin-top: 16px; }
+ .availability-monthly-count { margin: 0 6px; color: var(--muted, #68726c); white-space: nowrap; }
+ .availability-status-legend { display: grid; gap: 6px; margin: 12px 0 18px; padding: 10px 12px; border-left: 3px solid var(--green); background: #f5f8f5; }
+ .availability-status-legend p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 13px; }
  .availability-days { display: grid; }
  .availability-day { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 18px 0; border-bottom: 1px solid var(--border, #dbe4df); }
  .availability-day > div:first-child { display: grid; gap: 8px; }
@@ -17,7 +20,22 @@
  .planning-availability { margin: 16px 0; }
  .planning-availability-day { border-bottom: 1px solid #dbe4df; padding: 10px 0; display: flex; gap: 12px; flex-wrap: wrap; }
  .planning-availability-day .availability-conflict { flex-basis: 100%; }
+ .staffing-editor { margin: 16px 0; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+ .staffing-editor h3 { margin: 0 0 8px; font-size: 15px; }
+ .staffing-row { display: grid; grid-template-columns: minmax(120px,1fr) auto 90px auto; align-items: center; gap: 10px; padding: 7px 0; }
+ .staffing-row label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+ .staffing-row input { width: 66px; min-height: 36px; }
+ .staffing-row .secondary-button { min-height: 36px; }
+ @media (max-width: 520px) { .staffing-row { grid-template-columns: minmax(0,1fr) auto; } .staffing-row label { grid-column: 1; } .staffing-row > button { grid-column: 2; grid-row: 2; } }
  @media (min-width: 600px) { .availability-day { grid-template-columns: minmax(0,1fr) 210px; } .availability-day > .availability-conflict { grid-column: 1 / -1; } }
+ @media (min-width: 960px) {
+   .availability-page { max-width: 1360px; padding: 32px 28px 72px; }
+   .availability-days { grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 36px; }
+   .availability-day:has(> details) { grid-template-columns: minmax(0,1fr); align-content: start; }
+   .availability-day > details { grid-column: 1; min-width: 0; }
+   .availability-day details ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 5px; }
+   .availability-day details li { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 8px; }
+ }
 
 :root {
   --green: #226344;
@@ -168,6 +186,8 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .calendar-event strong { font-size: 12px; display: block; line-height: 1.3; overflow-wrap: anywhere; }
 .calendar-event > span { display: block; font-size: 10px; margin-top: 3px; }
 .calendar-event small { display: flex; align-items: center; gap: 4px; font-size: 10px; margin-top: 4px; flex-wrap: wrap; }
+.calendar-event .calendar-assignment-summary { display: block; line-height: 1.25; overflow-wrap: anywhere; }
+.shift-row-assignment-summary { display: block; max-width: 100%; color: var(--muted); font-size: 10px; line-height: 1.3; overflow-wrap: anywhere; }
 .calendar-event-cancel { padding: 2px 0; border: 0; background: transparent; font-size: 10px; cursor: pointer; }
 .fc .fc-daygrid-event .calendar-event { padding: 2px 3px; }
 .fc .fc-daygrid-event .calendar-event strong { font-size: 10px; }
@@ -291,6 +311,13 @@ td { padding: 15px 12px; border-bottom: 1px solid var(--line); vertical-align: m
 .monthly-step > p { color: var(--muted); font-size: 12px; margin: 7px 0 12px; }
 .monthly-step .primary-button { font-size: 12px; }
 .monthly-suggestions { max-height: 270px; overflow-y: auto; border-top: 1px solid var(--line); }
+.planning-assignment-status { margin: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.planning-assignment-status > summary { padding: 9px 0; cursor: pointer; font-size: 12px; font-weight: 700; }
+.planning-assignment-status > div { max-height: 240px; overflow-y: auto; }
+.planning-assignment-status p { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 8px; margin: 0; padding: 6px 0; border-top: 1px solid var(--line); font-size: 11px; }
+.planning-assignment-status p strong { min-width: 0; overflow-wrap: anywhere; }
+.planning-assignment-status .badge { white-space: nowrap; }
+.planning-month-picker { display: grid; grid-template-columns: auto minmax(150px,180px); align-items: center; gap: 9px; font-size: 12px; color: var(--muted); }
 .monthly-suggestion { display: flex; align-items: center; gap: 10px; padding: 7px 3px; border-bottom: 1px solid var(--line); }
 .monthly-suggestion .icon-button { width: 44px; height: 44px; }
 .monthly-suggestion > span { display: grid; gap: 2px; min-width: 0; flex: 1; }

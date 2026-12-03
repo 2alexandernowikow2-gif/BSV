@@ -1,0 +1,1 @@
+export const DEMO_STORAGE_KEY = 'bsv-weitnau-demo-v1';

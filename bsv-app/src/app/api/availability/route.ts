@@ -16,12 +16,12 @@ export async function POST(request: Request) {
   try {
     const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
     const base = { memberId:z.string().uuid(),dates:z.array(date).min(1).max(1000) };
-    const input = z.union([z.object({ ...base,available:z.boolean() }).strict(),z.object({ ...base,unavailableDates:z.array(date).max(1000) }).strict()]).parse(await request.json());
+    const input = z.union([z.object({ ...base,available:z.boolean() }).strict(),z.object({ ...base,unavailableDates:z.array(date).max(1000),confirmedDates:z.array(date).max(1000) }).strict()]).parse(await request.json());
     if (actor.role !== 'admin' && actor.memberId !== input.memberId) return NextResponse.json({ error:'Nur eigene Meldungen sind aenderbar.' },{ status:403 });
     const client = await database();
     const { error } = 'available' in input
       ? await client.rpc('set_availability',{ target_member_id:input.memberId,service_dates:input.dates,available:input.available })
-      : await client.rpc('restore_availability',{ target_member_id:input.memberId,service_dates:input.dates,unavailable_dates:input.unavailableDates });
+      : await client.rpc('restore_availability',{ target_member_id:input.memberId,service_dates:input.dates,unavailable_dates:input.unavailableDates,confirmed_dates:input.confirmedDates });
     if (error) return NextResponse.json({ error:error.message },{ status:error.code === '42501' ? 403 : 400 });
     return NextResponse.json({ ok:true });
   } catch { return NextResponse.json({ error:'Meldung ungueltig.' },{ status:400 }); }

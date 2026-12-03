@@ -8,9 +8,16 @@ export type MemberStatus = 'winter' | 'summer' | 'both' | 'inactive';
 export type Member = { id: string; name: string; email?: string; role?: string; status: MemberStatus; winterActive: boolean; summerActive: boolean; active: boolean; qualifications: string[] };
 export type PlanningPhase = 'draft' | 'open' | 'closed';
 export type AvailabilityException = { memberId: string; date: string };
-export type Snapshot = { shifts: Shift[]; members: Member[]; version: number; planningPeriods?: Record<string, PlanningPhase>; availabilityExceptions?: AvailabilityException[]; activatedMemberIds?: string[] };
+export type Snapshot = { shifts: Shift[]; members: Member[]; version: number; planningPeriods?: Record<string, PlanningPhase>; availabilityExceptions?: AvailabilityException[]; availabilityConfirmations?: AvailabilityException[]; activatedMemberIds?: string[] };
 export function isAvailable(snapshot: Snapshot, memberId: string, date: string): boolean {
   return !snapshot.availabilityExceptions?.some(entry => entry.memberId === memberId && entry.date === date);
+}
+export function isAvailabilityConfirmed(snapshot: Snapshot, memberId: string, date: string): boolean {
+  return snapshot.availabilityConfirmations?.some(entry => entry.memberId === memberId && entry.date === date) ?? false;
+}
+export function monthlyServiceCount(snapshot: Snapshot, memberId: string, month: string): number {
+  return snapshot.shifts.filter(shift => shift.date.startsWith(month)
+    && shift.tasks.some(task => task.memberId === memberId)).length;
 }
 export function availabilityCounts(snapshot: Snapshot, date: string): { available: number; total: number } {
   const members = snapshot.members.filter(member => member.active && (!snapshot.activatedMemberIds || snapshot.activatedMemberIds.includes(member.id))
@@ -25,6 +32,7 @@ export const DEFAULT_SHIFT_TIMES: ShiftTimes = { friday: { start: '18:00', end: 
 export type Command =
   | { type: 'signup' | 'withdraw'; taskId: string }
   | { type: 'assign'; taskId: string; memberId: string | null; availabilityConfirmed?: boolean }
+  | { type: 'setTaskCount'; taskId: string; count: number }
   | { type: 'create'; shift: Shift }
   | { type: 'generate'; shifts: Shift[] }
   | { type: 'deleteDraft'; shiftId: string }
@@ -47,7 +55,7 @@ export function normalizeQualification(name: string): string {
   return ({ Berghuette: 'Bergstation', 'Kasse / Buegel': 'Kasse', Liftaufsicht: 'Bügel/Liftaufsicht', Liftbetrieb: 'Bügel/Liftaufsicht' } as Record<string, string>)[name] ?? name;
 }
 export const KIND_LABELS: Record<string, string> = { friday: 'Freitag', early: 'Fruehdienst', late: 'Spaetdienst', extra: 'Zusatzdienst' };
-export type AssignmentSuggestion = { taskId: string; memberId: string; memberName: string; date: string; shiftTitle: string; taskName: string; missingQualification: string | null };
+export type AssignmentSuggestion = { taskId: string; memberId: string; memberName: string; date: string; shiftTitle: string; taskName: string; missingQualification: string | null; availabilityConfirmed: boolean; monthlyServiceCount: number };
 export type AssignmentReportRow = { member: Member; total: number; average: number; monthly: Record<string, number> };
 
 export function reportMonths(count: number, now = new Date()): string[] {
@@ -118,12 +126,17 @@ export function taskWindow(shift: Shift, task: Task): { start: number; end: numb
   const start = Date.parse(shift.start) + task.offsetMinutes * 60000;
   return { start, end: task.durationMinutes === null ? Date.parse(shift.end) : start + task.durationMinutes * 60000 };
 }
+export function sameTaskGroup(first: Task, second: Task): boolean {
+  return first.name === second.name && first.qualification === second.qualification
+    && first.offsetMinutes === second.offsetMinutes && first.durationMinutes === second.durationMinutes;
+}
 export function overlaps(first: { start: number; end: number }, second: { start: number; end: number }): boolean {
   return first.start < second.end && second.start < first.end;
 }
 export function eligibility(snapshot: Snapshot, shift: Shift, task: Task, member: Member, now = new Date()): string | null {
   if (shift.cancellation) return 'Dieser Dienst wurde abgesagt.';
   if (!member.active) return 'Mitgliedszugang ist deaktiviert.';
+  if (hasOnlyBetriebswartQualification(member)) return 'Mitglieder mit ausschliesslicher Betriebswart-Qualifikation koennen nicht eingeplant werden.';
   if (taskWindow(shift, task).start <= now.getTime()) return 'Dieser Dienst hat bereits begonnen.';
   for (const otherShift of snapshot.shifts) for (const otherTask of otherShift.tasks) {
     if (otherTask.id !== task.id && otherTask.memberId === member.id && overlaps(taskWindow(shift, task), taskWindow(otherShift, otherTask))) return `Zeitkonflikt: ${otherShift.date}, ${otherTask.name}`;
@@ -132,6 +145,9 @@ export function eligibility(snapshot: Snapshot, shift: Shift, task: Task, member
 }
 export function missingQualification(task: Task, member: Member): string | null {
   return task.qualification && !member.qualifications.includes(task.qualification) ? task.qualification : null;
+}
+export function hasOnlyBetriebswartQualification(member: Pick<Member, 'qualifications'>): boolean {
+  return member.qualifications?.length === 1 && member.qualifications[0] === 'Betriebswart';
 }
 export function suggestMonthlyAssignments(snapshot: Snapshot, month: string, now = new Date(), dismissed: Pick<AssignmentSuggestion, 'taskId' | 'memberId'>[] = []): AssignmentSuggestion[] {
   const virtual: Snapshot = structuredClone(snapshot);
@@ -152,10 +168,11 @@ export function suggestMonthlyAssignments(snapshot: Snapshot, month: string, now
         lastAssignment: assigned.reduce((latest,other) => Math.max(latest,Date.parse(other.start)),-1),
       }];
     }));
-    const candidates = virtual.members.filter(member => member.active && (!virtual.activatedMemberIds || virtual.activatedMemberIds.includes(member.id))
+    const candidates = virtual.members.filter(member => member.active && !hasOnlyBetriebswartQualification(member) && (!virtual.activatedMemberIds || virtual.activatedMemberIds.includes(member.id))
       && !dismissed.some(proposal => proposal.taskId === task.id && proposal.memberId === member.id)
       && isAvailable(virtual,member.id,shift.date) && isActiveForSeason(member, shift) && !eligibility(virtual, shift, task, member, now)).sort((first, second) =>
-      (monthCounts.get(first.id) ?? 0) - (monthCounts.get(second.id) ?? 0)
+      Number(!isAvailabilityConfirmed(virtual,first.id,shift.date)) - Number(!isAvailabilityConfirmed(virtual,second.id,shift.date))
+      || (monthCounts.get(first.id) ?? 0) - (monthCounts.get(second.id) ?? 0)
       || Number(history.get(first.id)?.servedPreviousMonth) - Number(history.get(second.id)?.servedPreviousMonth)
       || (history.get(first.id)?.lastAssignment ?? -1) - (history.get(second.id)?.lastAssignment ?? -1)
       || Number(!!missingQualification(task, first)) - Number(!!missingQualification(task, second))
@@ -165,7 +182,7 @@ export function suggestMonthlyAssignments(snapshot: Snapshot, month: string, now
     if (!member) continue;
     task.memberId = member.id;
     monthCounts.set(member.id, (monthCounts.get(member.id) ?? 0) + 1);
-    suggestions.push({ taskId: task.id, memberId: member.id, memberName: member.name, date: shift.date, shiftTitle: shift.title, taskName: task.name, missingQualification: missingQualification(task, member) });
+    suggestions.push({ taskId: task.id, memberId: member.id, memberName: member.name, date: shift.date, shiftTitle: shift.title, taskName: task.name, missingQualification: missingQualification(task, member), availabilityConfirmed:isAvailabilityConfirmed(virtual,member.id,shift.date), monthlyServiceCount:monthlyServiceCount(snapshot,member.id,localDate(now).slice(0,7)) });
   }
   return suggestions;
 }
@@ -241,6 +258,28 @@ export function applyCommand(snapshot: Snapshot, command: Command, actor: Actor,
       }
       task.memberId = memberId;
     }
+  } else if (command.type === 'setTaskCount') {
+    const shift = next.shifts.find(item => item.tasks.some(task => task.id === command.taskId));
+    const task = shift?.tasks.find(item => item.id === command.taskId);
+    if (!shift || !task) throw new Error('Aufgabe nicht gefunden.');
+    if (shift.cancellation) throw new Error('Dieser Dienst wurde abgesagt.');
+    ensureMonthEditable(shift);
+    if (Date.parse(shift.start) <= now.getTime()) throw new Error('Vergangene oder begonnene Dienste sind schreibgeschuetzt.');
+    if (!Number.isInteger(command.count) || command.count < 1 || command.count > 20) throw new Error('Die Mitarbeiterzahl muss zwischen 1 und 20 liegen.');
+    const group = shift.tasks.filter(item => sameTaskGroup(item, task));
+    const assigned = group.filter(item => item.memberId !== null);
+    if (command.count < assigned.length) throw new Error('Besetzte Mitarbeiterplaetze koennen nicht entfernt werden.');
+    const retained = [...assigned, ...group.filter(item => item.memberId === null).slice(0, command.count - assigned.length)];
+    const retainedIds = new Set(retained.map(item => item.id));
+    const firstGroupIndex = shift.tasks.findIndex(item => sameTaskGroup(item, task));
+    const retainedGroup = shift.tasks.filter(item => sameTaskGroup(item, task) && retainedIds.has(item.id));
+    const beforeGroup = shift.tasks.slice(0, firstGroupIndex).filter(item => !sameTaskGroup(item, task));
+    const afterGroup = shift.tasks.slice(firstGroupIndex).filter(item => !sameTaskGroup(item, task));
+    const addedGroup: Task[] = [];
+    for (let index = group.length; index < command.count; index++) {
+      addedGroup.push({ ...task, id: deterministicUuid(`${task.id}:staff:${next.version + 1}:${index + 1}`), memberId: null });
+    }
+    shift.tasks = [...beforeGroup, ...retainedGroup, ...addedGroup, ...afterGroup];
   } else if (command.type === 'create' || command.type === 'generate') {
     const additions = command.type === 'create' ? [command.shift] : command.shifts;
     for (const shift of additions) {

@@ -3,6 +3,9 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { rememberSessionCookieOptions, REMEMBER_SESSION_COOKIE, REMEMBER_SESSION_MAX_AGE } from './lib/auth-session';
 
 export async function proxy(request: NextRequest) {
+  if (request.nextUrl.pathname === '/verfuegbarkeit' && request.nextUrl.searchParams.get('demo') === '1') {
+    return NextResponse.next();
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const rememberSession = request.cookies.get(REMEMBER_SESSION_COOKIE)?.value === '1';

@@ -124,6 +124,33 @@ describe.sequential('PostgreSQL-Kontoschutz', () => {
     const result = await db.query<{service_info:string}>(`select service_info from public.members where id = $1`,[target.rows[0].id]);
     expect(result.rows[0].service_info).toBe('Nur an Wochenenden');
   });
+  it('erhoeht Mitarbeiterplaetze atomar und behaelt besetzte Plaetze', async () => {
+    await db.query(`update public.members set account_status = 'aktiv',tokens_revoked_at = null where user_id = $1`,[memberId]);
+    const assigned = await db.query<{id:string}>(`select id from public.members where user_id = $1`,[memberId]);
+    const shifts = [{ id:'staffing-shift',date:'2091-02-02',title:'Besetzungstest',kind:'manual',start:'09:00',end:'12:00',published:false,
+      tasks:[{ id:'staffing-task',name:'Kasse',qualification:null,offsetMinutes:0,durationMinutes:null,memberId:assigned.rows[0].id },
+        { id:'following-task',name:'Bergstation',qualification:null,offsetMinutes:0,durationMinutes:null,memberId:null }] }];
+    await db.query(`update public.schedule_state set data = $1::jsonb,version = 0 where id = 1`,[JSON.stringify(shifts)]);
+    await db.exec(`select set_config('request.jwt.claim.sub','${adminId}',false);set role authenticated;`);
+    try {
+      const result = await db.query<{snapshot:{version:number;shifts:Array<{tasks:Array<{id:string;name:string;memberId:string|null}>}>}}>(
+        `select public.set_task_count(0,'staffing-task',2) as snapshot`);
+      const tasks = result.rows[0].snapshot.shifts[0].tasks;
+      expect(result.rows[0].snapshot.version).toBe(1);
+      expect(tasks.map(task => task.name)).toEqual(['Kasse','Kasse','Bergstation']);
+      expect(tasks.map(task => task.id)).toContain('staffing-task');
+      expect(tasks.filter(task => task.memberId === assigned.rows[0].id)).toHaveLength(1);
+      expect(tasks.filter(task => task.name === 'Kasse' && task.memberId === null)).toHaveLength(1);
+      const adminMember = await db.query<{id:string}>(`select id from public.members where user_id = $1`,[adminId]);
+      const openSlot = tasks.find(task => task.name === 'Kasse' && task.memberId === null)!;
+      await db.query(`select public.mutate_schedule(1,$1::jsonb)`,[JSON.stringify({type:'assign',taskId:openSlot.id,memberId:adminMember.rows[0].id})]);
+      await expect(db.query(`select public.set_task_count(2,'staffing-task',1)`)).rejects.toThrow('Assigned staff slots');
+      await expect(db.query(`select public.set_task_count(1,'staffing-task',2)`)).rejects.toThrow('version conflict');
+    } finally { await db.exec('reset role'); }
+    await db.exec(`select set_config('request.jwt.claim.sub','${memberId}',false);set role authenticated;`);
+    try { await expect(db.query(`select public.set_task_count(2,'staffing-task',2)`)).rejects.toThrow('Administrator'); }
+    finally { await db.exec('reset role'); }
+  });
   it('sagt freigegebene Dienste ab, informiert Zugeordnete und loescht Entwuerfe', async () => {
     const assigned = await db.query<{ id:string }>(`select id from public.members where user_id = $1`,[memberId]);
     await db.query(`update public.members set account_status = 'aktiv',tokens_revoked_at = null where user_id = $1`,[memberId]);
@@ -209,26 +236,47 @@ describe.sequential('PostgreSQL-Kontoschutz', () => {
     const other = await db.query<{id:string}>(`select id from public.members where email = 'untrusted@example.invalid'`);
     const today = await db.query<{date:string}>(`select to_char(now() at time zone 'Europe/Berlin','YYYY-MM-DD') as date`);
     const shifts = [today.rows[0].date,'2090-04-01','2000-04-01'].map((date,index) => ({ id:`availability-${index}`,date,title:'Test',kind:'manual',start:'09:00',end:'23:59',published:false,
-      tasks:[{id:`availability-task-${index}`,name:'Kasse',qualification:null,offsetMinutes:0,durationMinutes:null,memberId:null}] }));
+      tasks:[{id:`availability-task-${index}`,name:'Kasse',qualification:null,offsetMinutes:0,durationMinutes:null,memberId:index === 0 ? owner.rows[0].id : null}] }));
+    const cancelledShift = { ...shifts[0],id:'availability-cancelled',start:'00:00',end:'01:00',tasks:[{ ...shifts[0].tasks[0],id:'availability-cancelled-task' }] };
     await db.query(`update public.schedule_state set data = $1::jsonb where id = 1`,[JSON.stringify(shifts)]);
     await db.query(`update public.members set account_status = 'aktiv',tokens_revoked_at = null where id = $1`,[other.rows[0].id]);
+    await db.query(`insert into public.members(id,name,vorname,nachname,email,role,account_status,qualifications,winter_active,summer_active)
+      values ('20000000-0000-4000-8000-000000000004','Unvollstaendig','Unvollstaendig','Kein Zugang','incomplete@example.invalid','mitarbeiter','aktiv','{Kasse}',true,false)`);
     await db.exec(`select set_config('request.jwt.claim.sub','${adminId}',false);set role authenticated;`);
     try {
-      const loaded = await db.query<{data:{days:Array<{date:string;assignedMemberIds:string[]}>;members:Array<{id:string}>}}>(`select public.load_availability() as data`);
+      const loaded = await db.query<{data:{days:Array<{date:string;assignedMemberIds:string[]}>;members:Array<{id:string;monthlyServiceCount:number}>}}>(`select public.load_availability() as data`);
       expect(loaded.rows[0].data.days.map(day => day.date)).toEqual([today.rows[0].date,'2090-04-01']);
+      expect(loaded.rows[0].data.members.find(member => member.id === owner.rows[0].id)?.monthlyServiceCount).toBe(1);
+      expect(loaded.rows[0].data.members.some(member => member.id === '20000000-0000-4000-8000-000000000004')).toBe(false);
       await db.query(`select public.set_availability($1,array[$2::date],false)`,[owner.rows[0].id,today.rows[0].date]);
       await db.query(`select public.set_availability($1,array[$2::date],false)`,[owner.rows[0].id,today.rows[0].date]);
       expect((await db.query(`select * from public.availability_exceptions`)).rows).toHaveLength(1);
       await expect(db.query(`select public.set_availability($1,array['2000-04-01'::date],false)`,[owner.rows[0].id])).rejects.toThrow('kommende Diensttage');
       await expect(db.query(`select public.set_availability($1,array['2090-04-02'::date],false)`,[owner.rows[0].id])).rejects.toThrow('kommende Diensttage');
       await db.query(`select public.set_availability($1,array['2090-04-01'::date],false)`,[other.rows[0].id]);
+      await db.exec('reset role');
+      await db.query(`update public.members set qualifications = array['Betriebswart'] where id = $1`,[other.rows[0].id]);
+      await db.exec('set role authenticated');
+      await expect(db.query(`select public.mutate_schedule((select (public.load_schedule()->>'version')::bigint),$1::jsonb)`,
+        [JSON.stringify({type:'assign',taskId:'availability-task-1',memberId:other.rows[0].id,availabilityConfirmed:true})])).rejects.toThrow('ausschliesslicher Betriebswart');
+      await db.exec('reset role');
+      await db.query(`update public.members set qualifications = '{}' where id = $1`,[other.rows[0].id]);
+      await db.exec('set role authenticated');
       await expect(db.query(`select public.mutate_schedule((select (public.load_schedule()->>'version')::bigint),$1::jsonb)`,
         [JSON.stringify({type:'assign',taskId:'availability-task-1',memberId:other.rows[0].id})])).rejects.toThrow('nicht verfuegbar');
       await db.query(`select public.mutate_schedule((select (public.load_schedule()->>'version')::bigint),$1::jsonb)`,
         [JSON.stringify({type:'assign',taskId:'availability-task-1',memberId:other.rows[0].id,availabilityConfirmed:true})]);
       const conflict = await db.query<{data:{days:Array<{date:string;assignedMemberIds:string[]}>}}>(`select public.load_availability() as data`);
       expect(conflict.rows[0].data.days.find(day => day.date === '2090-04-01')?.assignedMemberIds).toContain(other.rows[0].id);
-      await db.query(`select public.restore_availability($1,array[$2::date,'2090-04-01'::date],array['2090-04-01'::date])`,[owner.rows[0].id,today.rows[0].date]);
+      await db.query(`select public.restore_availability($1,array[$2::date,'2090-04-01'::date],array['2090-04-01'::date],array[]::date[])`,[owner.rows[0].id,today.rows[0].date]);
+      const restored = await db.query<{data:{confirmations:Array<{memberId:string;date:string}>}}>(`select public.load_availability() as data`);
+      expect(restored.rows[0].data.confirmations.some(entry => entry.memberId === owner.rows[0].id && entry.date === today.rows[0].date)).toBe(false);
+      await db.exec('reset role');
+      await db.query(`update public.schedule_state set data = $1::jsonb where id = 1`,[JSON.stringify([...shifts,cancelledShift])]);
+      await db.query(`insert into public.shift_cancellations(shift_id,cancelled_at) values ('availability-cancelled',now())`);
+      await db.exec(`select set_config('request.jwt.claim.sub','${adminId}',false);set role authenticated;`);
+      const withCancelled = await db.query<{data:{members:Array<{id:string;monthlyServiceCount:number}>}}>(`select public.load_availability() as data`);
+      expect(withCancelled.rows[0].data.members.find(member => member.id === owner.rows[0].id)?.monthlyServiceCount).toBe(2);
     } finally { await db.exec('reset role'); }
     await db.exec(`select set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000003',false);set role authenticated;`);
     try {
@@ -240,6 +288,8 @@ describe.sequential('PostgreSQL-Kontoschutz', () => {
       await expect(db.query(`select public.set_availability($1,array['2090-04-01'::date],true)`,[owner.rows[0].id])).rejects.toThrow('eigene Meldungen');
       await db.query(`select public.set_availability($1,array['2090-04-01'::date],true)`,[other.rows[0].id]);
       await db.query(`select public.set_availability($1,array['2090-04-01'::date],true)`,[other.rows[0].id]);
+      const confirmed = await db.query<{data:{confirmations:Array<{memberId:string;date:string}>}}>(`select public.load_availability() as data`);
+      expect(confirmed.rows[0].data.confirmations).toContainEqual({ memberId:other.rows[0].id,date:'2090-04-01' });
     } finally { await db.exec('reset role'); }
   });
 });

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { applyCommand, assignmentReport, DEFAULT_SHIFT_TIMES, demoSeed, deterministicUuid, eligibility, generateShifts, instant, lastPlanningTimes, localTime, makeShift, memberSeasonStatus, missingQualification, OPTIONAL_TASK_NAMES, overlaps, previewTimes, QUALIFICATION_NAMES, reportMonths, seasonForDate, suggestMonthlyAssignments, TASK_NAMES, taskWindow, type Snapshot, type Shift } from '../src/lib/domain';
+import { applyCommand, assignmentReport, DEFAULT_SHIFT_TIMES, demoSeed, deterministicUuid, eligibility, generateShifts, hasOnlyBetriebswartQualification, instant, lastPlanningTimes, localTime, makeShift, memberSeasonStatus, missingQualification, OPTIONAL_TASK_NAMES, overlaps, previewTimes, QUALIFICATION_NAMES, reportMonths, seasonForDate, suggestMonthlyAssignments, TASK_NAMES, taskWindow, type Snapshot, type Shift } from '../src/lib/domain';
 import { commandToDatabase, snapshotFromDatabase } from '../src/lib/schedule-serialization';
 import { matchesAppOrigin as sameOrigin } from '../src/lib/request-origin';
 import { availabilityCounts, isAvailable } from '../src/lib/domain';
-import { serviceDatesInRange } from '../src/lib/availability';
+import { availabilityDataFromSnapshot, dayMembers, serviceDatesInRange } from '../src/lib/availability';
 
 const now = new Date('2026-01-01T00:00:00Z');
 const admin = { memberId: deterministicUuid('admin'), role: 'admin' };
@@ -29,6 +29,24 @@ describe('Dienstplanung lokal', () => {
     const days = ['2026-01-01','2026-01-02','2026-01-04'].map(date => ({ date,count:2,published:false,mixed:false,assigned:false }));
     expect(serviceDatesInRange(days,'2026-01-01','2026-01-03',new Date('2026-01-01T23:30:00Z'))).toEqual(['2026-01-02']);
     expect(() => serviceDatesInRange(days,'2026-01-04','2026-01-02',now)).toThrow('Zeitraum');
+  });
+  it('baut Demo-Verfuegbarkeit aus kommenden nicht abgesagten Diensten auf', () => {
+    const published = makeShift('2026-01-03','early','09:30','14:00',['Bergstation']); published.published = true;
+    published.tasks[0].memberId = member.id;
+    const draft = makeShift('2026-01-03','late','14:00','18:30',['Kasse']);
+    draft.tasks[0].memberId = member.id;
+    const cancelled = makeShift('2026-01-03','extra','18:30','20:00',['Kasse']); cancelled.cancellation = { cancelledAt:now.toISOString(),cancelledBy:null,reason:null };
+    cancelled.tasks[0].memberId = member.id;
+    const onlyLift = { ...member,id:deterministicUuid('availability-only-lift'),name:'Nur Betriebswart',qualifications:['Betriebswart'] };
+    const inactive = { ...member,id:deterministicUuid('availability-inactive'),name:'Inaktives Mitglied',active:false };
+    const snapshot = { ...fixture([published,draft,cancelled]),members:[member,{ ...member,id:deterministicUuid('availability-member'),name:'Weiteres Mitglied' },onlyLift,inactive],availabilityExceptions:[{ memberId:member.id,date:'2026-01-03' }],availabilityConfirmations:[{ memberId:member.id,date:'2026-01-03' }] };
+    const data = availabilityDataFromSnapshot(snapshot,member.id,true,now);
+    expect(data.days).toEqual([{ date:'2026-01-03',count:2,published:false,mixed:true,assigned:true,assignedMemberIds:[member.id],confirmedMemberIds:[member.id] }]);
+    expect(data.exceptions).toEqual([{ memberId:member.id,date:'2026-01-03' }]);
+    expect(data.confirmations).toEqual([{ memberId:member.id,date:'2026-01-03' }]);
+    expect(dayMembers(data,'2026-01-03').map(candidate => candidate.id)).toEqual([member.id,data.members[1].id]);
+    expect(data.members.find(candidate => candidate.id === member.id)?.monthlyServiceCount).toBe(3);
+    expect(data.members.find(candidate => candidate.id === data.members[1].id)?.monthlyServiceCount).toBe(0);
   });
   it('generiert Freitag und zwei Wochenenddienste je Tag', () => {
     const result = generateShifts('2026-01-02', '2026-01-04', ['Bergstation']);
@@ -109,6 +127,24 @@ describe('Dienstplanung lokal', () => {
     const first = applyCommand(fixture([item]), { type: 'signup', taskId: item.tasks[0].id }, actor, now).snapshot;
     expect(() => applyCommand(first, { type: 'signup', taskId: item.tasks[0].id }, actor, now)).toThrow('besetzt');
     expect(() => applyCommand(first, { type: 'signup', taskId: item.tasks[1].id }, actor, now)).toThrow('Zeitkonflikt');
+  });
+  it('verwaltet mehrere Mitarbeiterplaetze pro Aufgabe ohne besetzte Plaetze zu entfernen', () => {
+    const item = shift();
+    const task = item.tasks[0];
+    const second = { ...member, id: deterministicUuid('second-staff'), name: 'Zweites Mitglied' };
+    let snapshot: Snapshot = { ...fixture([item]), members: [member, second] };
+    snapshot = applyCommand(snapshot, { type: 'setTaskCount', taskId: task.id, count: 2 }, admin, now).snapshot;
+    const slots = snapshot.shifts[0].tasks.filter(candidate => candidate.name === task.name);
+    expect(slots).toHaveLength(2);
+    expect(snapshot.shifts[0].tasks.map(candidate => candidate.name)).toEqual(['Bergstation', 'Bergstation', 'Bügel/Liftaufsicht']);
+    snapshot = applyCommand(snapshot, { type: 'assign', taskId: slots[0].id, memberId: member.id }, admin, now).snapshot;
+    snapshot = applyCommand(snapshot, { type: 'assign', taskId: slots[1].id, memberId: second.id }, admin, now).snapshot;
+    expect(() => applyCommand(snapshot, { type: 'setTaskCount', taskId: task.id, count: 1 }, admin, now)).toThrow('Besetzte Mitarbeiterplaetze');
+    expect(() => applyCommand(snapshot, { type: 'setTaskCount', taskId: task.id, count: 0 }, admin, now)).toThrow('zwischen 1 und 20');
+    snapshot = applyCommand(snapshot, { type: 'assign', taskId: slots[1].id, memberId: null }, admin, now).snapshot;
+    snapshot = applyCommand(snapshot, { type: 'setTaskCount', taskId: task.id, count: 1 }, admin, now).snapshot;
+    expect(snapshot.shifts[0].tasks.filter(candidate => candidate.name === task.name)).toHaveLength(1);
+    expect(snapshot.shifts[0].tasks.find(candidate => candidate.id === task.id)?.memberId).toBe(member.id);
   });
   it('erlaubt Eintragung ohne Qualifikation und liefert nur einen Hinweis', () => {
     const item = shift(); item.tasks[0].qualification = 'Andere Qualifikation';
@@ -203,6 +239,25 @@ describe('Dienstplanung lokal', () => {
     const proposals = suggestMonthlyAssignments({ shifts: [first, second], members: [member, other], version: 0 }, '2026-01', now);
     expect(proposals).toHaveLength(1);
     expect(proposals[0].memberId).toBe(other.id);
+  });
+  it('schliesst reine Betriebswarte aus Vorschlaegen und manueller Dienstzuweisung aus', () => {
+    const onlyLift = { ...member,id:deterministicUuid('only-betriebswart'),qualifications:['Betriebswart'] };
+    const qualified = { ...member,id:deterministicUuid('multi-qualified'),qualifications:['Betriebswart','Kasse'] };
+    const item = makeShift('2026-01-03','early','09:30','14:00',['Kasse']);
+    const snapshot: Snapshot = { shifts:[item],members:[onlyLift,qualified],version:0 };
+    expect(hasOnlyBetriebswartQualification(onlyLift)).toBe(true);
+    expect(hasOnlyBetriebswartQualification(qualified)).toBe(false);
+    expect(suggestMonthlyAssignments(snapshot,'2026-01',now).map(suggestion => suggestion.memberId)).toEqual([qualified.id]);
+    expect(() => applyCommand(snapshot,{ type:'assign',taskId:item.tasks[0].id,memberId:onlyLift.id },admin,now)).toThrow('ausschliesslicher Betriebswart');
+    const published = { ...item,published:true };
+    expect(() => applyCommand({ ...snapshot,shifts:[published] },{ type:'signup',taskId:item.tasks[0].id },{ memberId:onlyLift.id,role:'member' },now)).toThrow('ausschliesslicher Betriebswart');
+  });
+  it('priorisiert bestaetigte Verfuegbarkeit vor offener Standardverfuegbarkeit', () => {
+    const openMember = { ...member,id:deterministicUuid('availability-open'),name:'A Offene Verfuegbarkeit' };
+    const confirmedMember = { ...member,id:deterministicUuid('availability-confirmed'),name:'Z Bestaetigte Verfuegbarkeit' };
+    const item = makeShift('2026-01-03','early','09:30','14:00',['Bergstation']);
+    const snapshot: Snapshot = { shifts:[item],members:[openMember,confirmedMember],version:0,availabilityConfirmations:[{ memberId:confirmedMember.id,date:item.date }] };
+    expect(suggestMonthlyAssignments(snapshot,'2026-01',now)[0].memberId).toBe(confirmedMember.id);
   });
   it('priorisiert einen ersten Monatseinsatz vor passender Qualifikation', () => {
     const other = { ...member,id:deterministicUuid('fairness-new'),name:'Ohne Einsatz',qualifications:[] };

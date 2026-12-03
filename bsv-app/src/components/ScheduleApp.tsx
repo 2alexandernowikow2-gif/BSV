@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowRight, Bell, CalendarDays, Check, ClipboardList, Clock, FlaskConical, KeyRound, LoaderCircle, LogOut, Mail, RefreshCw, Search, Settings, ShieldCheck, Users, X } from 'lucide-react';
-import { applyCommand, demoSeed, isAvailable, localDate, localTime, memberSeasonStatus, nextDate, normalizeQualification, normalizeTaskName, QUALIFICATION_NAMES, taskWindow, validEmail, validateSnapshot, type Actor, type Command, type Member, type Notification, type Snapshot } from '../lib/domain';
+import { applyCommand, demoSeed, hasOnlyBetriebswartQualification, isAvailabilityConfirmed, isAvailable, localDate, localTime, memberSeasonStatus, monthlyServiceCount, nextDate, normalizeQualification, normalizeTaskName, QUALIFICATION_NAMES, taskWindow, validEmail, validateSnapshot, type Actor, type Command, type Member, type Notification, type Snapshot } from '../lib/domain';
+import { DEMO_STORAGE_KEY } from '../lib/demo-storage';
 import ScheduleCalendar, { germanDate, ShiftRow } from './ScheduleCalendar';
 import MemberDirectory from './MemberDirectory';
 import Planning from './Planning';
@@ -12,7 +13,6 @@ type SessionUser = { id: string; memberId: string; role: string; name: string };
 type Session = { configured: boolean; user: SessionUser | null };
 type Tab = 'calendar' | 'duties' | 'members' | 'planning' | 'settings' | 'availability';
 type StoredDemo = { snapshot: Snapshot; email: string; notifications: Notification[] };
-const STORAGE_KEY = 'bsv-weitnau-demo-v1';
 const LOGIN_EMAIL_KEY = 'bsv-remembered-login-email';
 const navigation = [
   { id: 'calendar', name: 'Dienstkalender', icon: CalendarDays, admin: false },
@@ -95,17 +95,22 @@ export default function ScheduleApp() {
         if (controller.signal.aborted) return;
         setSession(current);
         if (!current.configured) {
-          const saved = localStorage.getItem(STORAGE_KEY);
+          const saved = localStorage.getItem(DEMO_STORAGE_KEY);
           let stored: StoredDemo;
           if (saved) {
             try { stored = JSON.parse(saved); stored.snapshot.shifts = stored.snapshot.shifts.map(shift => ({ ...shift, tasks: shift.tasks.map(task => { const name = normalizeTaskName(task.name); const qualification = task.qualification ? normalizeQualification(task.qualification) : QUALIFICATION_NAMES.includes(name) ? name : null; return { ...task, name, qualification }; }) })); stored.snapshot.members = stored.snapshot.members.map((member, index) => { const winterActive = member.winterActive ?? (member.status === 'both' || member.status === 'winter' || (!member.status && member.active && (index === 0 || index % 2 === 0))); const summerActive = member.summerActive ?? (member.status === 'both' || member.status === 'summer' || (!member.status && member.active && index > 0 && index % 2 === 1)); return { ...member, qualifications: [...new Set(member.qualifications.map(normalizeQualification))], winterActive, summerActive, status: memberSeasonStatus({ winterActive, summerActive }), active: true }; }); validateSnapshot(stored.snapshot); if (!Array.isArray(stored.notifications) || typeof stored.email !== 'string') throw new Error('Speicherformat ungueltig.'); }
             catch { throw new Error('Lokale Demo-Daten sind beschaedigt. Mit „Demo zuruecksetzen“ neu beginnen.'); }
           } else {
             stored = { snapshot: demoSeed(), email: 'demo0@example.invalid', notifications: [] };
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+            localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(stored));
           }
           setSnapshot(stored.snapshot); setEmail(stored.email); setNotifications(stored.notifications);
-          setDemoActor({ memberId: stored.snapshot.members.find(member => member.role === 'admin')?.id ?? stored.snapshot.members[0]?.id ?? '', role: 'admin' });
+          const query = new URLSearchParams(window.location.search);
+          const requestedMember = stored.snapshot.members.find(member => member.id === query.get('demoMemberId'));
+          setDemoActor({
+            memberId: requestedMember?.id ?? stored.snapshot.members.find(member => member.role === 'admin')?.id ?? stored.snapshot.members[0]?.id ?? '',
+            role: query.get('demoRole') === 'member' ? 'member' : 'admin',
+          });
         } else if (current.user) {
           const data = checkSnapshot(await request<Snapshot>('/api/schedule', { signal: controller.signal }));
           if (controller.signal.aborted) return;
@@ -146,7 +151,7 @@ export default function ScheduleApp() {
         const result = applyCommand(snapshot, command, actor, new Date(), email);
         const nextEmail = command.type === 'settings' ? command.email : email;
         const nextNotifications = [...result.notifications, ...notifications];
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ snapshot: result.snapshot, email: nextEmail, notifications: nextNotifications }));
+        localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify({ snapshot: result.snapshot, email: nextEmail, notifications: nextNotifications }));
         setSnapshot(result.snapshot); setEmail(nextEmail); setNotifications(nextNotifications);
       } else {
         const data = checkSnapshot(await request<Snapshot>('/api/schedule', { method: 'POST', body: JSON.stringify({ version: snapshot.version, command }) }));
@@ -202,9 +207,18 @@ export default function ScheduleApp() {
   }
   function resetDemo() {
     if (!window.confirm('Alle lokalen Demo-Aenderungen und Benachrichtigungen verwerfen?')) return;
-    try { localStorage.removeItem(STORAGE_KEY); window.location.assign('/'); } catch { setError('Lokaler Speicher ist nicht verfuegbar.'); }
+    try { localStorage.removeItem(DEMO_STORAGE_KEY); window.location.assign('/'); } catch { setError('Lokaler Speicher ist nicht verfuegbar.'); }
   }
-  function navigate(next: Tab) { if (next === 'availability') { window.location.assign('/verfuegbarkeit'); return; } if (next === 'members' && !demo) { window.location.assign('/admin/mitarbeiter'); return; } setTab(next); setError(''); setMessage(''); setSelectedId(null); setPasswordMode(false); }
+  function navigate(next: Tab) {
+    if (next === 'availability') {
+      const path = demo
+        ? `/verfuegbarkeit?${new URLSearchParams({ demo:'1',demoRole:demoActor.role,demoMemberId:demoActor.memberId })}`
+        : '/verfuegbarkeit';
+      window.location.assign(path); return;
+    }
+    if (next === 'members' && !demo) { window.location.assign('/admin/mitarbeiter'); return; }
+    setTab(next); setError(''); setMessage(''); setSelectedId(null); setPasswordMode(false);
+  }
 
   if (loading) return <main className="loading-screen"><span className="brand-mark">BSV</span><h1>BSV Weitnau</h1><p><LoaderCircle size={19} className="spin" />Dienstplanung wird geladen</p></main>;
   if (session?.configured && !session.user) return <Login onLogin={login} busy={busy} error={error} />;
@@ -219,6 +233,11 @@ export default function ScheduleApp() {
   const upcoming = ownTasks.filter(item => item.window.end > Date.now());
   const ownFiltered = ownTasks.filter(item => (past || item.window.end > Date.now()) && (!dutyFrom || item.shift.date >= dutyFrom) && (!dutyTo || item.shift.date <= dutyTo) && `${item.shift.title} ${item.task.name} ${item.shift.date} ${germanDate(item.shift.date)}`.toLowerCase().includes(search.toLowerCase()));
   const selected = visible.find(shift => shift.id === selectedId);
+  const assignmentSnapshot = selected ? { ...snapshot, members:snapshot.members.filter(candidate =>
+    !hasOnlyBetriebswartQualification(candidate) || selected.tasks.some(task => task.memberId === candidate.id)).map(candidate => ({
+      ...candidate,
+      name:admin ? `${candidate.name} · ${isAvailabilityConfirmed(snapshot,candidate.id,selected.date) ? 'Bestätigt' : 'Flexibel'} · ${monthlyServiceCount(snapshot,candidate.id,localDate().slice(0,7))} Dienste` : candidate.name,
+    })) } : snapshot;
   const safeTab = !admin && (tab === 'members' || tab === 'planning') ? 'calendar' : tab;
   return <div className="app-shell">
     <aside className="sidebar"><a className="brand" href="/" aria-label="BSV Weitnau Dienstplanung"><span className="brand-mark">BSV</span><span><strong>BSV Weitnau</strong><small>Dienstplanung</small></span></a><p className="nav-label">VEREIN</p><nav aria-label="Hauptnavigation">{navigation.filter(item => !item.admin || admin).map(item => <button key={item.id} className={safeTab === item.id ? 'active' : ''} aria-current={safeTab === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><item.icon size={20} />{item.name}{item.id === 'duties' && upcoming.length > 0 && <span className="nav-count">{upcoming.length}</span>}</button>)}</nav><div className="sidebar-bottom"><div className="club-season"><span className="legend-dot green" />Vereinsbetrieb <strong>{localDate().slice(0, 4)}</strong></div><div className="profile"><span className="avatar">{name.split(' ').map(part => part[0]).slice(0, 2).join('')}</span><div><strong>{name}</strong><small>{demo ? 'DEMO · ' : ''}{admin ? 'Administration' : 'Mitglied'}</small></div>{!demo && <button className="icon-button" title="Abmelden" aria-label="Abmelden" disabled={busy} onClick={() => void logout()}><LogOut size={18} /></button>}</div></div></aside>
@@ -226,7 +245,7 @@ export default function ScheduleApp() {
     {demo && <div className="demo-banner"><div><FlaskConical size={18} /><span><strong>DEMO</strong> · Fiktive Mitglieder, Speicherung nur in diesem Browser. Kein E-Mail-Versand.</span></div><div className="demo-switch"><label><span className="sr-only">DEMO Rolle</span><select aria-label="DEMO Rolle" value={demoActor.role} onChange={event => { setDemoActor(current => ({ ...current, role: event.target.value })); setSelectedId(null); setTab('calendar'); }}><option value="admin">DEMO Administration</option><option value="member">DEMO Mitglied</option></select></label><label><span className="sr-only">DEMO Mitglied</span><select aria-label="DEMO Mitglied" value={demoActor.memberId} onChange={event => { setDemoActor(current => ({ ...current, memberId: event.target.value })); setSelectedId(null); }}>{snapshot.members.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label><button className="icon-button" title="Demo zuruecksetzen" aria-label="Demo zuruecksetzen" disabled={busy} onClick={resetDemo}><RefreshCw size={17} /></button></div></div>}
     <main className="main-content" id="main-content"><div className="page-heading"><div><p className="eyebrow">{admin ? 'VEREINSORGANISATION' : 'MEIN VEREIN'}</p><h1>{passwordMode ? 'Passwort festlegen' : navigation.find(item => item.id === safeTab)?.name}</h1></div><span className="today-label">{germanDate(localDate(), { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })}</span></div>
     <div aria-live="polite" className="status-area">{message && <div className="notice green"><Check size={18} /><span>{message}</span><button className="icon-button" title="Meldung schliessen" aria-label="Meldung schliessen" onClick={() => setMessage('')}><X size={15} /></button></div>}{error && <div className="notice error" role="alert"><AlertCircle size={18} /><span>{error}</span><button className="icon-button" title="Fehler schliessen" aria-label="Fehler schliessen" onClick={() => setError('')}><X size={15} /></button></div>}</div>
-    {!passwordMode && safeTab === 'calendar' && <><div className="summary-strip"><div><CalendarDays size={21} /><span><strong>{plannedCount}</strong><small>Geplante Dienste</small></span></div><div><Users size={21} /><span><strong>{openCount}</strong><small>Offene Dienste</small></span></div><button onClick={() => navigate('duties')}><ClipboardList size={21} /><span><strong>{upcoming.length}</strong><small>Meine Dienste</small></span><ArrowRight size={17} /></button></div><ScheduleCalendar shifts={visible} memberId={actor.memberId} isAdmin={admin} busy={busy} onCancel={shift => void run({ type: 'cancelShift', shiftId: shift.id, reason: null })} onSelect={shift => setSelectedId(shift.id)} onRangeChange={setCalendarRange} /><section className="upcoming-section"><div className="section-heading"><h2>Meine naechsten Dienste</h2><button className="text-button" onClick={() => navigate('duties')}>Alle anzeigen <ArrowRight size={16} /></button></div>{upcoming.length ? [...new Map(upcoming.map(item => [item.shift.id, item.shift])).values()].slice(0, 3).map(shift => <ShiftRow key={shift.id} shift={shift} memberId={actor.memberId} onSelect={item => setSelectedId(item.id)} />) : <div className="empty-inline"><ClipboardList size={20} /><span>Aktuell keine eigenen Dienste eingetragen.</span></div>}</section></>}
+    {!passwordMode && safeTab === 'calendar' && <><div className="summary-strip"><div><CalendarDays size={21} /><span><strong>{plannedCount}</strong><small>Geplante Dienste</small></span></div><div><Users size={21} /><span><strong>{openCount}</strong><small>Offene Dienste</small></span></div><button onClick={() => navigate('duties')}><ClipboardList size={21} /><span><strong>{upcoming.length}</strong><small>Meine Dienste</small></span><ArrowRight size={17} /></button></div><ScheduleCalendar shifts={visible} snapshot={snapshot} memberId={actor.memberId} isAdmin={admin} busy={busy} onCancel={shift => void run({ type: 'cancelShift', shiftId: shift.id, reason: null })} onSelect={shift => setSelectedId(shift.id)} onRangeChange={setCalendarRange} /><section className="upcoming-section"><div className="section-heading"><h2>Meine naechsten Dienste</h2><button className="text-button" onClick={() => navigate('duties')}>Alle anzeigen <ArrowRight size={16} /></button></div>{upcoming.length ? [...new Map(upcoming.map(item => [item.shift.id, item.shift])).values()].slice(0, 3).map(shift => <ShiftRow key={shift.id} shift={shift} memberId={actor.memberId} onSelect={item => setSelectedId(item.id)} />) : <div className="empty-inline"><ClipboardList size={20} /><span>Aktuell keine eigenen Dienste eingetragen.</span></div>}</section></>}
     {!passwordMode && safeTab === 'duties' && <section><div className="filter-bar duty-filters"><label className="search-field"><Search size={17} /><input aria-label="Meine Dienste suchen" placeholder="Aufgabe, Dienst oder Datum suchen" value={search} onChange={event => setSearch(event.target.value)} /></label><label>Von<input type="date" value={dutyFrom} onChange={event => setDutyFrom(event.target.value)} /></label><label>Bis<input type="date" value={dutyTo} onChange={event => setDutyTo(event.target.value)} /></label><label className="check-label"><input type="checkbox" checked={past} onChange={event => setPast(event.target.checked)} />Vergangene anzeigen</label></div><div className="section-heading"><h2>{ownFiltered.length} {ownFiltered.length === 1 ? 'Aufgabe' : 'Aufgaben'}</h2><button className="text-button" onClick={() => { setSearch(''); setDutyFrom(''); setDutyTo(''); setPast(false); }}>Filter zuruecksetzen</button></div><div className="duty-list">{ownFiltered.map(item => <button className="duty-row" key={item.task.id} onClick={() => setSelectedId(item.shift.id)}><span className="date-block"><strong>{germanDate(item.shift.date, { day: '2-digit' })}</strong><span>{germanDate(item.shift.date, { month: 'short' })}</span></span><span><strong>{item.task.name}</strong><small>{item.shift.title} · {germanDate(item.shift.date, { weekday: 'long' })}</small></span><span className="duty-time"><Clock size={15} />{localTime(new Date(item.window.start).toISOString())} - {localTime(new Date(item.window.end).toISOString())}</span><span className={`badge ${item.window.end <= Date.now() ? 'neutral' : 'green'}`}>{item.window.end <= Date.now() ? 'Vergangen' : 'Eingetragen'}</span><ArrowRight size={17} /></button>)}</div>{!ownFiltered.length && <div className="empty-state"><ClipboardList size={30} /><h3>Keine Dienste gefunden</h3></div>}</section>}
     {!passwordMode && safeTab === 'members' && admin && demo && <MemberDirectory members={snapshot.members} demo={demo} busy={busy} run={run} invite={invite} actionError={error} />}
     {!passwordMode && safeTab === 'planning' && admin && <Planning snapshot={snapshot} actor={actor} busy={busy} run={run} onSelect={shift => setSelectedId(shift.id)} />}
@@ -234,6 +253,6 @@ export default function ScheduleApp() {
     <section className="settings-band"><div><KeyRound size={23} /><h2>{passwordMode ? 'Neues Passwort' : 'Persoenlicher Zugang'}</h2><p className="muted">{name}</p>{!demo && <a className="text-button" href="/konto">Mein Profil bearbeiten <ArrowRight size={15} /></a>}</div><form onSubmit={savePassword}><label>Neues Passwort<input name="password" type="password" autoComplete="new-password" minLength={6} required /></label><label>Passwort bestaetigen<input name="confirm" type="password" autoComplete="new-password" minLength={6} required /></label><button className="primary-button" disabled={busy}><KeyRound size={17} />Passwort speichern</button>{demo && <p className="small muted">Demo: keine echte Passwortaenderung.</p>}</form></section></section>}
     <footer className="page-footer"><span>BSV Weitnau · Interne Dienstplanung</span><span>{demo ? 'DEMO · ' : ''}Stand {snapshot.version} · Europe/Berlin</span></footer></main>
     </div><nav className="mobile-nav" aria-label="Mobile Hauptnavigation">{navigation.filter(item => !item.admin || admin).map(item => <button key={item.id} className={safeTab === item.id ? 'active' : ''} aria-current={safeTab === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><item.icon size={20} /><span>{item.id === 'calendar' ? 'Kalender' : item.id === 'duties' ? 'Dienste' : item.id === 'settings' ? 'Konto' : item.id === 'availability' ? 'Verfuegbar' : item.name}</span></button>)}</nav>
-    {selected && <ShiftDetail key={selected.id} shift={selected} snapshot={snapshot} actor={actor} busy={busy} run={run} close={() => setSelectedId(null)} actionError={error} />}
+    {selected && <ShiftDetail key={selected.id} shift={selected} snapshot={assignmentSnapshot} actor={actor} busy={busy} run={run} close={() => setSelectedId(null)} actionError={error} demo={demo} />}
     </div>;
 }
