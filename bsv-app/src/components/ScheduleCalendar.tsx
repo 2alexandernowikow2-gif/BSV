@@ -9,7 +9,7 @@ import deLocale from '@fullcalendar/core/locales/de';
 import { format } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
 import { Ban, CalendarDays, ChevronLeft, ChevronRight, Clock, Users } from 'lucide-react';
-import { isAvailabilityConfirmed, localDate, localTime, monthlyServiceCount, nextDate, ZONE, type Shift, type Snapshot } from '../lib/domain';
+import { localDate, localTime, nextDate, ZONE, type Shift, type Snapshot } from '../lib/domain';
 
 export function germanDate(date: string, options: Intl.DateTimeFormatOptions = { weekday: 'short', day: '2-digit', month: 'short' }): string {
   return new Intl.DateTimeFormat('de-DE', { ...options, timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`));
@@ -17,7 +17,7 @@ export function germanDate(date: string, options: Intl.DateTimeFormatOptions = {
 function getAssignmentSummaries(snapshot: Snapshot, shift: Shift): string[] {
   return [...new Set(shift.tasks.flatMap(task => task.memberId ? [task.memberId] : []))].flatMap(id => {
     const member = snapshot.members.find(candidate => candidate.id === id);
-    return member ? [`${member.name} · ${isAvailabilityConfirmed(snapshot,id,shift.date) ? 'Bestätigt' : 'Flexibel'} · ${monthlyServiceCount(snapshot,id,localDate().slice(0,7))} Dienste`] : [];
+    return member ? [member.name] : [];
   });
 }
 export function ShiftRow({ shift, onSelect, memberId, isAdmin = false, busy = false, onCancel, snapshot }: { shift: Shift; onSelect: (shift: Shift) => void; memberId?: string; isAdmin?: boolean; busy?: boolean; onCancel?: (shift: Shift) => void; snapshot?: Snapshot }) {
